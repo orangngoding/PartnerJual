@@ -1,0 +1,35 @@
+{
+  "name": "PartnerJual",
+  "version": "0.2.0",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "next dev --webpack -H 127.0.0.1",
+    "build": "next build --webpack",
+    "start": "next start -H 127.0.0.1",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "test:e2e": "node tests/browser.mjs",
+    "test:export": "node scripts/check-static.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/plus-jakarta-sans": "6.0.1",
+    "lucide-react": "1.96.0",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/node": "24.10.0",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "playwright": "1.58.2",
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3"
+  },
+  "type": "module"
+}
