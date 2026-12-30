@@ -1,8 +1,12 @@
 # Locked dev & test dependencies for PartnerJual FastAPI backend (Python >=3.12)
 -r requirements.lock
+# Starlette TestClient. The provider adapter still uses httpx at runtime.
+httpcore2==2.18.4
+httpx2==2.18.4
 iniconfig==2.3.1
 packaging==26.4
 pluggy==1.7.0
 Pygments==2.21.1
 pytest==8.4.2
 PyYAML==6.0.5
+truststore==0.10.5
