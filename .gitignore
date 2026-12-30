@@ -50,3 +50,38 @@ credentials.json
 !/scripts/
 !/src/
 !/tests/
+
+# Backend FastAPI
+!/apps/
+/apps/*
+!/apps/api/
+
+# Konfigurasi infrastruktur
+!/infra/
+/infra/*
+!/infra/docker-compose.yml
+!/infra/.env.example
+
+# Kontrak API publik
+!/docs/
+/docs/*
+!/docs/api/
+/docs/api/*
+!/docs/api/openapi.json
+
+# Continuous integration
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/ci.yml
+
+# Lingkungan virtual dan cache Python
+.venv/
+venv/
+_pycache_/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
