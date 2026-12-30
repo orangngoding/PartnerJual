@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Web (Next.js typecheck, test, build, export)
+    runs-on: ubuntu-latest
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      PJ_ENABLE_MODEL: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js from .nvmrc
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit & contract tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
+
+      - name: Static export check (12 routes without /api)
+        run: npm run test:export
+
+  api:
+    name: API (FastAPI pytest, OpenAPI contract, read-tool & compose check)
+    runs-on: ubuntu-latest
+    env:
+      APP_ENV: "ci"
+      MODEL_MODE: "mock"
+      PAYMENT_ADAPTERS: "simulator"
+      WA_ADAPTER: "simulator"
+      MODEL_DATA_CLASS: "synthetic"
+      MODEL_AUDIENCE: "adult_business"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "apps/api/requirements-dev.lock"
+
+      - name: Install locked Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r apps/api/requirements-dev.lock
+
+      - name: Run FastAPI pytest suite
+        working-directory: apps/api
+        run: pytest -v
+
+      - name: Verify OpenAPI contract stability
+        working-directory: apps/api
+        run: python scripts/export_openapi.py --check
+
+      - name: Verify synthetic read-tool mock proof
+        working-directory: apps/api
+        run: python scripts/run_read_probe.py --mode mock
+
+      - name: Validate local Docker Compose configuration
+        run: docker compose -f infra/docker-compose.yml config --quiet

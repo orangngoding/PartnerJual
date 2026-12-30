@@ -12,20 +12,31 @@ import {
   Send,
 } from "lucide-react";
 import { type Cart, money, amount, summary } from "@/lib/domain";
+import { remainingSecondsFromOffset } from "@/lib/api";
 import { Card } from "./ui/primitives";
 import { Commit, Modal, Pack, Pill, useApp } from "./shared";
 function Timer() {
   const { offset, s, reload } = useApp();
   const [ts, update] = useState(Date.now());
-  const n = Math.max(0, Math.ceil((s.expires - ts - offset) / 1000));
+  const n = remainingSecondsFromOffset(s.expires, offset, ts);
   useEffect(() => {
     if (n <= 0) {
       reload();
       return;
     }
     const tick = setInterval(() => update(Date.now()), 500);
-    return () => clearInterval(tick);
-  }, [n <= 0, s.expires]);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        update(Date.now());
+        reload();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(tick);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [n <= 0, s.expires, reload]);
   return (
     <Pill tone="yellow">
       <Clock3 />

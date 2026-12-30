@@ -166,6 +166,23 @@ try {
     (await state()).logs.filter((l) => l.title.includes("menerima PO")).length,
     1,
   );
+  const orderedBeforeConflict = await state();
+  const keyConflict = await ctx.request.post("/api/demo", {
+    data: JSON.stringify({
+      action: { type: "handoff" },
+      useModel: false,
+      generation: orderedBeforeConflict.generation,
+      revision: orderedBeforeConflict.revision,
+    }),
+    headers: {
+      Origin: app.origin,
+      "idempotency-key": request.headers()["idempotency-key"],
+      "Content-Type": "application/json",
+    },
+  });
+  assert.equal(keyConflict.status(), 409);
+  assert.match((await keyConflict.json()).error, /ID permintaan sudah digunakan/);
+  assert.equal((await state()).revision, orderedBeforeConflict.revision);
   await click("Catat penerimaan");
   await click("Terima 6 bungkus", panel);
   await panel.waitFor({ state: "hidden" });
@@ -249,6 +266,23 @@ try {
     ).status(),
     413,
   );
+  assert.equal(
+    (
+      await ctx.request.post("/api/demo", {
+        data: {
+          action: { type: "approve" },
+          useModel: false,
+          generation: labstate.generation,
+          revision: labstate.revision,
+        },
+        headers: {
+          Origin: app.origin,
+          "Idempotency-Key": crypto.randomUUID(),
+        },
+      })
+    ).status(),
+    422,
+  );
   assert.equal((await state()).revision, labstate.revision);
   console.log("PASS · case saved, rejected inputs unchanged");
   console.log("PASS · Two tabs, stale decision discarded");
@@ -321,6 +355,103 @@ try {
   await click("Ambil alih", small);
   await click("Kembalikan", small);
   await btn("Ambil alih", small).waitFor();
+  // Recovery E2E: timeout before commit (reuses Idempotency-Key) & timeout after commit (reload confirms)
+  const recovery = await b.newContext({
+    baseURL,
+    viewport: { width: 1280, height: 800 },
+  });
+  recovery.setDefaultTimeout(7000);
+  const rpage = await recovery.newPage();
+  rpage.on("pageerror", (e) => errors.push(e.message));
+  const rpanel = rpage.locator("dialog[open]");
+  await rpage.goto("/");
+  await btn("Setujui PO · Rp340.000", rpage).waitFor();
+  const seenKeys = [];
+  await rpage.route("**/api/demo", async (route) => {
+    const req = route.request();
+    if (req.method() === "POST") {
+      seenKeys.push(req.headers()["idempotency-key"]);
+      if (seenKeys.length === 1) {
+        await route.abort("timedout");
+        return;
+      }
+    }
+    await route.continue();
+  });
+  await click("Setujui PO · Rp340.000", rpage);
+  await click("Setujui PO · Rp340.000", rpanel);
+  await rpanel.waitFor({ state: "hidden" });
+  await rpage.getByText(/Hasil belum diketahui/).waitFor();
+  assert.equal((await state(recovery)).stage, "plan");
+  // Attempting another approval before reloading must be blocked locally with zero POST
+  await click("Setujui PO · Rp340.000", rpage);
+  await click("Setujui PO · Rp340.000", rpanel);
+  await rpanel.getByText(/Muat ulang untuk memastikan status terakhir/).waitFor();
+  assert.equal(seenKeys.length, 1);
+  await click("Batal", rpanel);
+  await rpanel.waitFor({ state: "hidden" });
+  const reloadResponse1 = rpage.waitForResponse(
+    (r) => r.url().endsWith("/api/demo") && r.request().method() === "GET",
+  );
+  await click("Muat ulang", rpage);
+  assert.equal((await reloadResponse1).status(), 200);
+  // Retrying identical action after reload must reuse the exact same Idempotency-Key
+  await click("Setujui PO · Rp340.000", rpage);
+  const retryResponse = rpage.waitForResponse(
+    (r) => r.url().endsWith("/api/demo") && r.request().method() === "POST",
+  );
+  await click("Setujui PO · Rp340.000", rpanel);
+  assert.equal((await retryResponse).status(), 200);
+  await rpanel.waitFor({ state: "hidden" });
+  assert.equal(seenKeys.length, 2);
+  assert.equal(seenKeys[1], seenKeys[0]);
+  assert.equal((await state(recovery)).stage, "ordered");
+  await rpage.unroute("**/api/demo");
+  // Sub-case B: server commits PO, then link times out before browser receives 200
+  await click("Skenario demo", rpage);
+  await click(/Ulangi skenario utama/, rpanel);
+  await rpanel.waitFor({ state: "hidden" });
+  await btn("Setujui PO · Rp340.000", rpage).waitFor();
+  let committedOnServer = false;
+  await rpage.route("**/api/demo", async (route) => {
+    const req = route.request();
+    if (req.method() === "POST" && !committedOnServer) {
+      committedOnServer = true;
+      const committed = await recovery.request.post("/api/demo", {
+        data: req.postData(),
+        headers: {
+          Origin: app.origin,
+          "idempotency-key": req.headers()["idempotency-key"],
+          "Content-Type": "application/json",
+        },
+      });
+      assert.equal(committed.status(), 200);
+      await route.abort("timedout");
+      return;
+    }
+    await route.continue();
+  });
+  await click("Setujui PO · Rp340.000", rpage);
+  await click("Setujui PO · Rp340.000", rpanel);
+  await rpanel.waitFor({ state: "hidden" });
+  await rpage.getByText(/Hasil belum diketahui/).waitFor();
+  const reloadResponse2 = rpage.waitForResponse(
+    (r) => r.url().endsWith("/api/demo") && r.request().method() === "GET",
+  );
+  await click("Muat ulang", rpage);
+  assert.equal((await reloadResponse2).status(), 200);
+  await btn("Catat penerimaan", rpage).waitFor();
+  const afterCommitRecovery = await state(recovery);
+  assert.equal(afterCommitRecovery.stage, "ordered");
+  assert.equal(
+    afterCommitRecovery.logs.filter((l) => l.title.includes("menerima PO"))
+      .length,
+    1,
+  );
+  await recovery.close();
+  console.log(
+    "PASS · Timeout recovery (before/after commit), idempotency key reuse, 409 key conflict, 422",
+  );
   assert.deepEqual(errors, []);
   console.log(
     "PASS · 360px, order persistence, isolated session, modal, navigation and handoff",

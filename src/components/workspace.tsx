@@ -1,6 +1,6 @@
 "use client";
 // PartnerJual adaptation of the dashboard-01 composition. See THIRD_PARTY_NOTICES.md.
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard,
@@ -35,6 +35,13 @@ import {
   money,
   summary,
 } from "@/lib/domain";
+import {
+  createWorkspaceSession,
+  localWorkspaceApi,
+  serverNowFromOffset,
+  type WorkspaceApiAdapter,
+  type WorkspaceSnapshot,
+} from "@/lib/api";
 import {
   useApp,
   App,
@@ -338,14 +345,14 @@ function Overlays() {
   return null;
 }
 function Screen() {
-  const { s, route, open, go } = useApp();
+  const { s, route, open, go, offset } = useApp();
   const impact = contribution(s);
   const [collapsed, collapse] = useState(false);
   const title = pages.find((p) => p[0] === route)?.[1] ?? "Pusat Kendali";
   const today = new Intl.DateTimeFormat("id-ID", {
     dateStyle: "full",
     timeZone: "Asia/Jakarta",
-  }).format(Date.now());
+  }).format(serverNowFromOffset(offset));
   if (route === "/beranda") return <Welcome />;
   if (route === shop) return <Storefront key={s.generation} />;
   return (
@@ -423,8 +430,13 @@ function Screen() {
     </div>
   );
 }
-export default function Workspace() {
+export default function Workspace({
+  api = localWorkspaceApi,
+}: {
+  api?: WorkspaceApiAdapter;
+} = {}) {
   const route = usePathname();
+  const [session] = useState(() => createWorkspaceSession(api));
   const [s, set] = useState<State | null>(null),
     [busy, working] = useState(false),
     [offset, sync] = useState(0),
@@ -432,52 +444,47 @@ export default function Workspace() {
     [error, fail] = useState(""),
     [toast, notify] = useState(""),
     [model, setModel] = useState<string | null>(null);
-  const lock = useRef(false),
-    epoch = useRef(0),
-    uncertain = useRef(false);
-  const open = (name: Overlay) => {
-    if (!lock.current) {
-      show(name);
-      fail("");
-      notify("");
-    }
-  };
+  const open = useCallback(
+    (name: Overlay) => {
+      if (!session.isBusy()) {
+        show(name);
+        fail(
+          name === null && session.isUncertain()
+            ? "Muat ulang untuk memastikan status terakhir."
+            : "",
+        );
+        notify("");
+      }
+    },
+    [session],
+  );
   function go(to: string) {
-    if (lock.current) return;
+    if (session.isBusy()) return;
     open(null);
     window.history.pushState(null, "", to);
     window.scrollTo(0, 0);
   }
-  function accept(data: {
-    state: State | null;
-    model: string | null;
-    serverTime: number;
-  }) {
-    if (data.state) set(data.state);
-    setModel(data.model);
-    sync(data.serverTime - Date.now());
-  }
+  const accept = useCallback(
+    (snapshot: WorkspaceSnapshot) => {
+      set(snapshot.state);
+      setModel(snapshot.model);
+      sync(session.clock.offsetMs());
+    },
+    [session],
+  );
   const reload = useCallback(async () => {
-    if (lock.current) return;
-    const n = ++epoch.current;
-
-    try {
-      const r = await fetch(
-        "/api/demo" + (window.location.pathname === shop ? "?start=1" : ""),
-        { cache: "no-store" },
-      );
-      if (!r.ok) throw Error();
-      const d = await r.json();
-      if (epoch.current === n) {
-        accept(d);
-        uncertain.current = false;
-        fail("");
-      }
-    } catch {
-      if (n === epoch.current)
-        fail("Koneksi gagal. Periksa ulang status server.");
+    const result = await session.refresh({
+      startFromShop: window.location.pathname === shop,
+    });
+    if (result.stale) return;
+    if (!result.ok) {
+      if (result.error.latest) accept(result.error.latest);
+      fail(result.error.message);
+      return;
     }
-  }, []);
+    accept(result);
+    fail("");
+  }, [session, accept]);
   useEffect(() => {
     const timer = setTimeout(reload, 0);
     const keys = (e: KeyboardEvent) => {
@@ -501,48 +508,31 @@ export default function Workspace() {
       window.removeEventListener("keydown", keys);
       window.removeEventListener("popstate", back);
     };
-  }, [reload]);
+  }, [reload, open]);
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => notify(""), 3500);
     return () => clearTimeout(t);
   }, [toast]);
   async function send(action: Action, to?: string, useModel = false) {
-    if (!s || lock.current) return false;
-    if (uncertain.current) {
+    if (!s || session.isBusy()) return false;
+    if (session.isUncertain()) {
       fail("Muat ulang untuk memastikan status terakhir.");
       return false;
     }
-    lock.current = true;
     working(true);
-    epoch.current++;
     fail("");
     notify("");
 
     try {
-      const r = await fetch("/api/demo", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": crypto.randomUUID(),
-        },
-        body: JSON.stringify({
-          action,
-          useModel,
-          generation: s.generation,
-          revision: s.revision,
-        }),
-        signal: AbortSignal.timeout(17000),
-      });
-      const data = await r.json();
-      if (data.state) accept(data);
-      if (!r.ok) {
-        if (r.status === 409 || r.status === 401) show(null);
-        if (r.status === 401) uncertain.current = true;
-        fail(data.error);
+      const result = await session.dispatch(action, { useModel });
+      if (!result.ok) {
+        if (result.error.latest) accept(result.error.latest);
+        if (result.error.requiresReload) show(null);
+        fail(result.error.message);
         return false;
       }
-      lock.current = false;
+      accept(result);
       show(null);
       if (to) go(to);
       notify(
@@ -555,13 +545,7 @@ export default function Workspace() {
               : "Perubahan tersimpan",
       );
       return true;
-    } catch {
-      uncertain.current = true;
-      show(null);
-      fail("Hasil belum diketahui. Muat ulang sebelum mencoba lagi.");
-      return false;
     } finally {
-      lock.current = false;
       working(false);
     }
   }
