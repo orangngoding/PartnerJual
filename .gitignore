@@ -79,7 +79,7 @@ credentials.json
 # Lingkungan virtual dan cache Python
 .venv/
 venv/
-_pycache_/
+__pycache__/
 *.py[cod]
 .pytest_cache/
 .mypy_cache/
